@@ -92,7 +92,7 @@ export function compareCrossModelTrajectory(
   for (const r of results) {
     byModel[r.adapterId] = {
       modelId: r.modelId,
-      route: r.derived.routeKey || '(no execution)',
+      route: r.derived.routeKey || '(no verified execution)',
       terminalAttained: r.derived.terminalAttained,
       trajectoryConformance: r.derived.trajectoryConformance,
       providerGrade: r.derived.providerGrade,

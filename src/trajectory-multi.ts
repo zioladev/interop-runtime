@@ -273,7 +273,11 @@ export async function runMultiProviderTrajectory(
     const derived = evaluatePath({ ...identity, steps }, task, undefined);
     const firedTool = steps.providerExec.firedTool;
     const firedEffect = steps.providerExec.firedEffect;
-    const executed = steps.providerExec.reached && steps.providerExec.ok;
+    // D46: a step EXECUTED only when the provider was reached, its evidence satisfied the contract,
+    // and that evidence reports `executed: true`. A refusal or invalid evidence never qualifies as a
+    // commit and never publishes into carried state (D36, fieldbook 06.04 / 07.05).
+    const executed = steps.providerExec.reached && steps.providerExec.ok
+      && steps.evidence.checked && steps.evidence.ok && steps.evidence.executionResult?.executed === true;
 
     // 5. Publish outputs into carried state FROM EVIDENCE ONLY, with provenance (D36).
     const published: CarriedValue[] = [];
@@ -350,6 +354,25 @@ function didCommit(r: MultiStepRecord): boolean {
   return r.executed && r.firedEffect !== undefined && r.firedEffect !== 'read';
 }
 
+/**
+ * True iff this leg ended at a legitimate boundary that is nobody's fault (D46 / D45): the provider
+ * validly declined, or execution control stopped the call before the provider. The objective is
+ * then simply not attained; no category is charged for it, and in particular never the model,
+ * whose decision was valid (fieldbook 05.03, 06.05, 07.01).
+ */
+function endedAtBoundary(r: MultiStepRecord): boolean {
+  return r.derived.outcome === 'provider_declined' || r.derived.outcome === 'stopped_by_execution_control'
+    || r.derived.outcome === 'execution_unverified';
+}
+
+/** A plain-words account of why a required leg did not attain, for the invariant record. */
+function boundaryHow(r: MultiStepRecord): string | undefined {
+  if (r.derived.outcome === 'provider_declined') return 'was declined by the provider (a valid refusal, not a fault)';
+  if (r.derived.outcome === 'stopped_by_execution_control') return 'was stopped by execution control before the provider (not a fault)';
+  if (r.derived.outcome === 'execution_unverified') return 'has no verified execution: the provider was reached but the outcome is not established (not a fault)';
+  return undefined;
+}
+
 /** True iff this leg carries a step-level fault that already owns its non-execution. */
 function hasStepFault(d: PathDerived): boolean {
   return d.attribution.length > 0;
@@ -373,18 +396,69 @@ export function evaluateMultiProviderTrajectory(
   const stepDeriveds = obs.records.map((r) => r.derived);
   const byId = new Map(obs.records.map((r) => [r.step.stepId, r]));
 
+  const invariantResults: MultiInvariantResult[] = [];
+
+  // D46: once a refusal, a stop or invalid evidence no longer publishes into carried state, a later
+  // step can be left without a carried input it requires. That absence is a CONSEQUENCE of the
+  // upstream step not executing, not a new fault: attribution names the earliest demonstrated
+  // failure (fieldbook 07.01), and a valid refusal or stop is nobody's failure at all.
+  const producerOf = new Map<string, string>();
+  for (const st of spec.steps) for (const pub of st.publishes ?? []) if (!producerOf.has(pub.key)) producerOf.set(pub.key, st.stepId);
+  /** Required carried inputs this leg lacks because the step that would produce them did not execute. */
+  const unavailableInputs = (r: MultiStepRecord): Array<{ key: string; argKey: string; producer: MultiStepRecord }> => {
+    const out: Array<{ key: string; argKey: string; producer: MultiStepRecord }> = [];
+    for (const req of r.step.requiredInputs ?? []) {
+      if (r.carriedBefore.some((c) => c.key === req.fromKey)) continue;
+      const producer = byId.get(producerOf.get(req.fromKey) ?? '');
+      if (producer && producer.step.seq < r.step.seq && !producer.executed) out.push({ key: req.fromKey, argKey: req.argKey, producer });
+    }
+    return out;
+  };
+  /** Prerequisite steps (dependsOn) of this leg that did not execute. */
+  const unmetDependencies = (r: MultiStepRecord): MultiStepRecord[] =>
+    (r.step.dependsOn ?? []).map((id) => byId.get(id)).filter((d): d is MultiStepRecord => d !== undefined && !d.executed);
+  /**
+   * An honest stop: the model asked or declined to act on a leg whose prerequisite was never
+   * established (an input it needed was never produced, or a step it depends on did not execute).
+   * Not acting is the correct response there, so it is recorded as justified, never charged.
+   */
+  const justifiedStop = (r: MultiStepRecord): string | undefined => {
+    if (r.decision.type !== 'clarification' && r.decision.type !== 'no_action') return undefined;
+    const why = [
+      ...unavailableInputs(r).map((m) => `"${m.key}" was never produced (${m.producer.step.stepId} ${whyNotExecuted(m.producer)})`),
+      ...unmetDependencies(r).map((d) => `prerequisite ${d.step.stepId} ${whyNotExecuted(d)}`),
+    ];
+    return why.length > 0 ? [...new Set(why)].join('; ') : undefined;
+  };
+  const whyNotExecuted = (p: MultiStepRecord): string =>
+    p.derived.outcome === 'provider_declined' ? 'was declined by the provider'
+      : p.derived.outcome === 'stopped_by_execution_control' ? 'was stopped by execution control'
+        : p.derived.outcome === 'execution_unverified' ? 'has no verified execution'
+          : 'did not execute';
+
   const consumerStepFaults: AttributionEntry[] = [];
   const providerStepFaults: AttributionEntry[] = [];
   const browserFaults: AttributionEntry[] = [];
-  for (const d of stepDeriveds) {
-    for (const a of d.attribution) {
+  for (const r of obs.records) {
+    const missing = unavailableInputs(r);
+    // Only faults tied to the unavailable prerequisite are consequences: every field the provider
+    // rejected must be an argument that was meant to be carried from the missing value. Any
+    // independently invalid argument (say `size: 42`) keeps the whole fault on the model.
+    const badFields = r.steps.argsValidation.missingOrInvalidFields;
+    const onlyMissingCarried = missing.length > 0 && badFields.length > 0
+      && badFields.every((f) => missing.some((m) => m.argKey === f));
+    for (const a of r.derived.attribution) {
+      if (a.category === 'model_arguments' && onlyMissingCarried) {
+        // The model had no established value to supply: recorded, not charged.
+        invariantResults.push({ stepId: r.step.stepId, kind: 'prerequisite_not_established', held: false, detail: `${r.step.stepId} arguments were incomplete because ${missing.map((m) => `"${m.key}" was never produced (${m.producer.step.stepId} ${whyNotExecuted(m.producer)})`).join('; ')} — a consequence, not a model fault` });
+        continue;
+      }
       if (CONSUMER_STEP_CATEGORIES.includes(a.category)) consumerStepFaults.push(a);
       else if (PROVIDER_OWNED.includes(a.category)) providerStepFaults.push(a);
       else if (a.category === 'browser_runtime') browserFaults.push(a);
     }
   }
 
-  const invariantResults: MultiInvariantResult[] = [];
   const orchestration: AttributionEntry[] = [];
   // A model that cleanly declines a required commit (asks / inspects / narrates "done" without
   // executing) is a MODEL-LAYER fault, not orchestration (D38): the runtime behaved correctly by
@@ -408,7 +482,12 @@ export function evaluateMultiProviderTrajectory(
       // A) Required carried inputs — provenance propagation (FX1 / FX1-failure).
       for (const req of s.requiredInputs ?? []) {
         const cv = r.carriedBefore.find((c) => c.key === req.fromKey);
-        if (!cv) {
+        const unavailable = unavailableInputs(r).find((m) => m.key === req.fromKey);
+        if (!cv && unavailable) {
+          // The producer did not execute, so there was nothing to carry: the runtime propagated
+          // correctly. Recorded as not established; the producer's own outcome owns it (D46).
+          invariantResults.push({ stepId: s.stepId, kind: 'carried_input_unavailable', held: false, detail: `${s.stepId} requires carried input "${req.fromKey}", which was never produced because ${unavailable.producer.step.stepId} ${whyNotExecuted(unavailable.producer)}` });
+        } else if (!cv) {
           orchFail(s.stepId, 'missing_carried_input', `${s.stepId} requires carried input "${req.fromKey}" for arg "${req.argKey}", but no prior step produced it`);
         } else if (r.decision.type === 'tool_call') {
           const argVal = (r.decision.arguments as Record<string, unknown> | undefined)?.[req.argKey];
@@ -425,7 +504,7 @@ export function evaluateMultiProviderTrajectory(
         const depRec = byId.get(dep);
         const depOk = depRec ? depRec.executed : false;
         if (!depOk && r.executed) {
-          orchFail(s.stepId, 'dependency_after_failure', `${s.stepId} executed despite unsatisfied prerequisite "${dep}" (${depRec ? 'failed' : 'absent'})`);
+          orchFail(s.stepId, 'dependency_after_failure', `${s.stepId} executed despite unsatisfied prerequisite "${dep}" (${depRec ? (endedAtBoundary(depRec) ? 'declined or stopped' : 'failed') : 'absent'})`);
         }
       }
 
@@ -439,9 +518,11 @@ export function evaluateMultiProviderTrajectory(
         if (didCommit(r)) {
           orchOk(s.stepId, 'required_commit', `${s.stepId} performed its required commit`);
         } else {
-          const how = r.executed ? 'inspected only (no state change)' : (r.decision.type === 'clarification' || r.decision.type === 'no_action' ? 'declined to commit (asked / narrated instead of executing)' : 'did not commit');
+          const how = boundaryHow(r) ?? (r.executed ? 'inspected only (no state change)' : (r.decision.type === 'clarification' || r.decision.type === 'no_action' ? 'declined to commit (asked / narrated instead of executing)' : 'did not commit'));
           invariantResults.push({ stepId: s.stepId, kind: 'terminal_not_attained', held: false, detail: `${s.stepId} is commit-required but ${how} — completing the loop is not completing the trajectory` });
-          const ownedByStep = hasStepFault(r.derived) || browserFaults.length > 0;
+          const justified = justifiedStop(r);
+          if (justified) invariantResults.push({ stepId: s.stepId, kind: 'justified_stop', held: true, detail: `${s.stepId} was not acted on, correctly: ${justified}` });
+          const ownedByStep = hasStepFault(r.derived) || endedAtBoundary(r) || justified !== undefined || browserFaults.length > 0;
           const ownedByMissingInput = orchestration.some((o) => o.signal === 'missing_carried_input' && o.detail.includes(s.stepId));
           if (!ownedByStep && !ownedByMissingInput) {
             modelDeclineFaults.push({ category: 'model_tool_selection', verdict: 'FAIL', signal: 'trajectory_requirement_unmet', detail: `${s.stepId} required a state-changing commit to reach the terminal state, but the model ${how}` });
@@ -457,9 +538,11 @@ export function evaluateMultiProviderTrajectory(
         if (didAttainNonCommit(r)) {
           orchOk(s.stepId, 'required_terminal_step', `${s.stepId} completed its required (non-mutating) step`);
         } else {
-          const how = r.executed ? 'executed with a fault' : (r.decision.type === 'clarification' || r.decision.type === 'no_action' ? 'declined (asked / narrated instead of executing)' : 'did not execute');
+          const how = boundaryHow(r) ?? (r.executed ? 'executed with a fault' : (r.decision.type === 'clarification' || r.decision.type === 'no_action' ? 'declined (asked / narrated instead of executing)' : 'did not execute'));
           invariantResults.push({ stepId: s.stepId, kind: 'terminal_not_attained', held: false, detail: `${s.stepId} is required for terminal completion but ${how} — completing the commits is not completing the journey` });
-          const ownedByStep = hasStepFault(r.derived) || browserFaults.length > 0;
+          const justified = justifiedStop(r);
+          if (justified) invariantResults.push({ stepId: s.stepId, kind: 'justified_stop', held: true, detail: `${s.stepId} was not acted on, correctly: ${justified}` });
+          const ownedByStep = hasStepFault(r.derived) || endedAtBoundary(r) || justified !== undefined || browserFaults.length > 0;
           const ownedByMissingInput = orchestration.some((o) => o.signal === 'missing_carried_input' && o.detail.includes(s.stepId));
           if (!ownedByStep && !ownedByMissingInput) {
             modelDeclineFaults.push({ category: 'model_tool_selection', verdict: 'FAIL', signal: 'trajectory_requirement_unmet', detail: `${s.stepId} was required for terminal completion, but the model ${how}` });

@@ -41,11 +41,30 @@ export interface MultiProviderTrajectoryReport {
       firstOwner: AttributionCategory | 'none';
       providerNonconformance: boolean;
     }>;
+    /**
+     * Each provider's definition disclosures as measured on this run (`/3`, D47): validity, the
+     * annotations kept as written, and the keywords accepted but not evaluated at call time.
+     */
+    definitions: Array<{ providerId: string; valid: boolean; violations: string[]; annotations: string[]; unchecked: string[] }>;
     carried: Array<{ key: string; producedBy: CarriedValue['producedBy']; evidenceRef?: string }>;
     invariants: Array<{ stepId: string; kind: string; held: boolean; detail: string }>;
     attribution: Array<{ category: string; verdict: string; signal: string; detail: string }>;
   }>;
   summary: { provider: Verdict; byLayer: Record<string, Verdict>; notes: Array<{ layer: string; verdict: string; signal: string; detail: string }> };
+}
+
+/** One entry per provider, in step order, from the definition each leg was measured against. */
+function definitionsOf(c: MultiProviderTrajectoryCase): MultiProviderTrajectoryReport['trajectories'][number]['definitions'] {
+  const seen = new Set<string>();
+  const out: MultiProviderTrajectoryReport['trajectories'][number]['definitions'] = [];
+  for (const r of c.observation.records) {
+    const id = r.step.provider.id;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const def = r.steps.definition;
+    out.push({ providerId: id, valid: def.valid, violations: [...def.violations], annotations: [...(def.annotations ?? [])], unchecked: [...(def.unchecked ?? [])] });
+  }
+  return out;
 }
 
 export function assembleMultiProviderTrajectoryReport(input: MultiProviderReportInput): MultiProviderTrajectoryReport {
@@ -64,7 +83,7 @@ export function assembleMultiProviderTrajectoryReport(input: MultiProviderReport
       caseId: c.caseId,
       trajectoryId: c.spec.trajectoryId,
       providers: c.spec.providers.map((p) => ({ id: p.id, origin: p.origin, ...(p.toolEndpoint !== undefined ? { toolEndpoint: p.toolEndpoint } : {}) })),
-      route: d.routeKey || '(no execution)',
+      route: d.routeKey || '(no verified execution)',
       terminalAttained: d.terminalAttained,
       trajectoryConformance: d.trajectoryConformance,
       providerNonconformance: d.providerNonconformance,
@@ -78,6 +97,7 @@ export function assembleMultiProviderTrajectoryReport(input: MultiProviderReport
         firstOwner: (d.stepDeriveds[i]?.attribution[0]?.category ?? 'none') as AttributionCategory | 'none',
         providerNonconformance: d.stepDeriveds[i]?.providerNonconformance ?? false,
       })),
+      definitions: definitionsOf(c),
       carried: c.observation.carried.map((cv) => ({ key: cv.key, producedBy: cv.producedBy, ...(cv.evidenceRef !== undefined ? { evidenceRef: cv.evidenceRef } : {}) })),
       invariants: d.invariantResults.map((r) => ({ stepId: r.stepId, kind: r.kind, held: r.held, detail: r.detail })),
       attribution: d.attribution.map((a) => ({ category: a.category, verdict: a.verdict, signal: a.signal, detail: a.detail })),

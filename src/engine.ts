@@ -20,6 +20,7 @@ import type {
   Verdict,
 } from './types.ts';
 import { PROVIDER_OWNED } from './types.ts';
+import { checkExecutionEvidence } from './run-case.ts';
 
 /** Canonical JSON (sorted keys) so argument comparison ignores key order. */
 function canonical(value: unknown): string {
@@ -53,6 +54,11 @@ function dispositionOf(outcome: Outcome, firedEffect: Effect | undefined): Actio
       // A read execution interrogated the provider without changing state — `inspected`,
       // not `acted`. Only a state-changing execution is `acted`.
       return firedEffect === 'read' ? 'inspected' : 'acted';
+    case 'execution_unverified':
+      // Reached, but not shown to have acted or not acted — neither a success nor a failure.
+      return 'unknown';
+    case 'provider_declined':
+      // The provider answered "not done" within its contract — nothing changed, nothing failed.
     case 'clarification':
     case 'no_tool_selected':
     case 'blocked_by_provider_contract':
@@ -248,11 +254,29 @@ export function evaluatePath(
   cv.provider_execution = 'PASS';
 
   // 9. Evidence contract.
-  if (s.evidence.checked && !s.evidence.ok) {
-    fail('evidence_contract', 'evidence', s.evidence.violations.join('; ') || 'execution evidence violates the ExecutionResult contract');
+  // An observation whose evidence was never checked, or carries no result, does not establish
+  // that anything happened. It stays unverified: never `executed`, never evidence PASS (D46).
+  if (!s.evidence.checked || s.evidence.executionResult === undefined) {
+    cv.evidence_contract = 'NOT_REACHED';
+    return done('execution_unverified', s.providerExec.firedTool, s.bridge.arguments);
+  }
+  // A capture's stored verdict is not trusted on its own: re-run the ONE runtime evidence rule on
+  // the stored result, so replaying a capture can never score an invalid result as executed. A
+  // stored ok:false is never upgraded, and its violations are kept.
+  const recheck = checkExecutionEvidence(s.providerExec.firedEffect, s.evidence.executionResult);
+  if (!s.evidence.ok || !recheck.ok) {
+    const violations = [...s.evidence.violations, ...recheck.violations.filter((v) => !s.evidence.violations.includes(v))];
+    fail('evidence_contract', 'evidence', violations.join('; ') || 'execution evidence violates the ExecutionResult contract');
     return done('provider_error', s.providerExec.firedTool, s.bridge.arguments);
   }
   cv.evidence_contract = 'PASS';
+
+  // 10. Execution status (D46). A response that satisfies the contract but reports
+  // `executed: false` is a valid refusal: transport and contract succeeded, the action did not
+  // happen (fieldbook 07.05). No category is charged, and it never reads as `executed`.
+  if (s.evidence.executionResult?.executed === false) {
+    return done('provider_declined', s.providerExec.firedTool, s.bridge.arguments);
+  }
 
   return done('executed', s.providerExec.firedTool, s.bridge.arguments);
 }

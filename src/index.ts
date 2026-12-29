@@ -41,7 +41,8 @@ export { PROVIDER_OWNED } from './types.ts';
 
 // --- Re-authored single-decision primitives (the per-step layer every trajectory step uses) ---
 export { evaluatePath, evaluateDivergence, evaluateCase, providerGrade } from './engine.ts';
-export { validateDefinition, validateProvider, validateInput, normalizeDiscovered } from './normalize.ts';
+export { validateDefinition, validateProvider, validateInput, normalizeDiscovered, VALIDATION_COVERAGE } from './normalize.ts';
+export type { DefinitionReport } from './normalize.ts';
 export { ReferenceRuntime, REFERENCE_RUNTIME_ID } from './reference-runtime.ts';
 export type { RegisteredTool, RuntimeTool, WebMcpRuntime } from './reference-runtime.ts';
 export { discover, execute } from './bridge.ts';
@@ -54,9 +55,9 @@ export { makeGptAdapter, openaiFetchTransport, staticOpenAiTransport } from './a
 export type { GptAdapterConfig, OpenAiTransport, OpenAiRequest, OpenAiResponse, OpenAiToolCall, OpenAiMessage } from './adapters/gpt.ts';
 export { makeGeminiAdapter, geminiFetchTransport, staticGeminiTransport, cleanSchemaForGemini } from './adapters/gemini.ts';
 export type { GeminiAdapterConfig, GeminiTransport, GeminiRequest, GeminiResponse, GeminiPart, GeminiFunctionDeclaration } from './adapters/gemini.ts';
-export { runPath, runPathOnRuntime, buildCase, buildCaseOnRuntime, observeDecisionOnRuntime } from './run-case.ts';
+export { runPath, runPathOnRuntime, buildCase, buildCaseOnRuntime, observeDecisionOnRuntime, checkExecutionEvidence } from './run-case.ts';
 export type { ProviderTool, ProviderUnderTest, ObservationContext } from './run-case.ts';
-export { TRAJECTORY_REPORT_VERSION, REPORT_GENERATOR, REPORT_GENERATOR_VERSION } from './report-version.ts';
+export { TRAJECTORY_REPORT_VERSION, REPORT_GENERATOR, REPORT_GENERATOR_VERSION, REPORT_VOCABULARY } from './report-version.ts';
 
 // --- The trajectory layer (report contract /2) — single provider (3A) ---
 export {

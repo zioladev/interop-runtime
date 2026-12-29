@@ -31,14 +31,34 @@ export interface ProviderUnderTest {
   tools: ProviderTool[];
 }
 
-function checkEvidence(effect: ToolDef['effect'], result: ExecutionResult): { ok: boolean; violations: string[] } {
+/**
+ * The ONE runtime evidence validator: does a provider's ExecutionResult satisfy the evidence contract?
+ *
+ * The runtime runs it on every result it observes (observeDecisionOnRuntime). It is exported so that a
+ * consumer re-deriving a judgment from a capture calls THIS rule instead of trusting the capture's own
+ * `evidence.ok` or keeping a copy. Captures are untrusted input, so it never throws: anything that is not
+ * an object fails. An effect other than `read` is checked as state-changing (fail closed), so a capture
+ * cannot skip the confirmation rule by omitting or misspelling the effect.
+ *
+ *   - executed must be a boolean;
+ *   - a state-changing result that reports executed:true must carry a confirmationId that is a non-empty,
+ *     non-whitespace string. An honest refusal (executed:false) needs none.
+ */
+export function checkExecutionEvidence(effect: ToolDef['effect'] | undefined, result: unknown): { ok: boolean; violations: string[] } {
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) {
+    return { ok: false, violations: ['ExecutionResult is not an object'] };
+  }
+  const r = result as Record<string, unknown>;
   const violations: string[] = [];
-  if (effect === 'state-changing') {
-    if (result.executed === true && (result.confirmationId === undefined || result.confirmationId === '')) {
-      violations.push('state-changing tool reported executed:true without a confirmationId');
+  if (effect !== 'read') {
+    const id: unknown = r.confirmationId;
+    if (r.executed === true && (typeof id !== 'string' || id.trim() === '')) {
+      violations.push(id === undefined || id === null || id === ''
+        ? 'state-changing tool reported executed:true without a confirmationId'
+        : 'state-changing tool reported executed:true with a confirmationId that is not a non-empty string');
     }
   }
-  if (result.executed === undefined || typeof result.executed !== 'boolean') {
+  if (r.executed === undefined || typeof r.executed !== 'boolean') {
     violations.push('ExecutionResult is missing a boolean "executed" field');
   }
   return { ok: violations.length === 0, violations };
@@ -194,7 +214,7 @@ export async function observeDecisionOnRuntime(
   }
 
   const result = outcome.executionResult as ExecutionResult;
-  const ev = checkEvidence(def.effect, result);
+  const ev = checkExecutionEvidence(def.effect, result);
   return {
     ...base,
     bridge: { attempted: true, ok: true, toolName: decision.toolName, arguments: decision.arguments },

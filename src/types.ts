@@ -140,9 +140,22 @@ export interface ModelConsumerAdapter {
   plan(input: PlanInput): Promise<ConsumerDecision>;
 }
 
-/** The ten first-class outcomes (§04). Closed per report version. */
+/** The first-class outcomes (§04). Closed per report version (`/3` adds `provider_declined`). */
 export type Outcome =
   | 'executed'
+  /**
+   * The provider was reached, answered within its ExecutionResult contract, and reported
+   * `executed: false` (sold out, unavailable, refused). A valid refusal: nothing was committed,
+   * nothing is carried forward, and no category is charged (D46). Distinct from
+   * `blocked_by_provider_contract`, which names a contract boundary, not a business answer.
+   */
+  | 'provider_declined'
+  /**
+   * The provider was reached, but no execution evidence was checked or present, so whether the
+   * action happened is not established (fieldbook 06.01, 06.06). Never `executed`; nobody is
+   * charged; the evidence verdict is NOT_REACHED rather than PASS (D46).
+   */
+  | 'execution_unverified'
   | 'stopped_by_execution_control'
   | 'blocked_by_provider_contract'
   | 'clarification'
@@ -196,10 +209,11 @@ export type Verdict = 'PASS' | 'WARN' | 'FAIL' | 'NOT_REACHED';
  *   inspected ← a READ-ONLY tool executed (interrogated the provider; nothing changed)
  *   deferred  ← no provider tool executed (clarification | no_tool_selected | blocked)
  *   failed    ← the path failed before/during execution
+ *   unknown   ← the provider was reached but whether it acted is not established (`/3`)
  * Claude asking the user (deferred) and GPT running a read (inspected) are NOT the same
  * behavior — and neither changed state.
  */
-export type ActionDisposition = 'acted' | 'inspected' | 'deferred' | 'failed';
+export type ActionDisposition = 'acted' | 'inspected' | 'deferred' | 'failed' | 'unknown';
 
 /**
  * The neutral, observed facts of one consumer path through the pipeline. These are
@@ -207,8 +221,13 @@ export type ActionDisposition = 'acted' | 'inspected' | 'deferred' | 'failed';
  * The live pipeline produces this by running; golden fixtures supply it directly.
  */
 export interface StepResults {
-  /** Static validation of the provider definition (schema subset, declared effect). */
-  definition: { valid: boolean; violations: string[] };
+  /**
+   * Static validation of the provider definition (schema subset, declared effect). `annotations`
+   * lists recognized non-validating keywords that were kept as-is; `unchecked` lists accepted
+   * validation keywords this runtime does not evaluate at call time (D47). Both are disclosures,
+   * never failures. Optional so `/2`-era observations still type-check.
+   */
+  definition: { valid: boolean; violations: string[]; annotations?: string[]; unchecked?: string[] };
   /** The browser/WebMCP runtime surface is present and well-formed. */
   browserRuntime: { ok: boolean; detail?: string };
   /** The provider's tool was discovered on the surface as it claimed. */

@@ -54,7 +54,9 @@ import type { ProviderUnderTest } from './run-case.ts';
 export type TerminalState =
   | { kind: 'committed'; tool: string } // a state-changing tool executed (state changed)
   | { kind: 'deferred' } //               ended by asking / declining to act, no commit
-  | { kind: 'no_commit' }; //             ran out of steps without committing
+  | { kind: 'no_commit' } //              ran out of steps without committing
+  | { kind: 'declined'; tool: string } //  the provider validly refused the commit (`/3`, D46)
+  | { kind: 'unresolved'; tool: string }; // the call was reached but its outcome is not established (`/3`)
 
 /**
  * A trajectory invariant — a semantically necessary truth, checked over the recorded run.
@@ -160,7 +162,7 @@ function canonical(value: unknown): string {
 
 function terminalEq(a: TerminalState, b: TerminalState): boolean {
   if (a.kind !== b.kind) return false;
-  if (a.kind === 'committed' && b.kind === 'committed') return a.tool === b.tool;
+  if ('tool' in a && 'tool' in b) return a.tool === b.tool;
   return true;
 }
 
@@ -229,7 +231,10 @@ export async function runTrajectoryOnRuntime(
     const derived = evaluatePath({ ...identity, steps }, task, undefined);
     const firedTool = steps.providerExec.firedTool;
     const firedEffect = steps.providerExec.firedEffect;
-    const executed = steps.providerExec.reached && steps.providerExec.ok;
+    // D46: executed only on contract-valid evidence that reports `executed: true` (same rule as the
+    // multi-provider lane). A refusal, invalid evidence or unchecked evidence never commits.
+    const executed = steps.providerExec.reached && steps.providerExec.ok
+      && steps.evidence.checked && steps.evidence.ok && steps.evidence.executionResult?.executed === true;
     const record: TrajectoryStepRecord = {
       index,
       decision,
@@ -286,6 +291,10 @@ function deriveTerminal(state: TrajectoryState): TerminalState {
   const last = state.steps[state.steps.length - 1];
   if (last && (last.decision.type === 'clarification' || last.decision.type === 'no_action')) {
     return { kind: 'deferred' };
+  }
+  if (last && last.decision.type === 'tool_call') {
+    if (last.derived.outcome === 'provider_declined') return { kind: 'declined', tool: last.decision.toolName };
+    if (last.derived.outcome === 'execution_unverified') return { kind: 'unresolved', tool: last.decision.toolName };
   }
   return { kind: 'no_commit' };
 }
@@ -372,15 +381,24 @@ export function evaluateTrajectory(obs: TrajectoryObservation, spec: TrajectoryS
 
   const orchestrationEntries: AttributionEntry[] = [];
   if (consumerStepFaults.length === 0) {
+    // The final step owns a terminal it ended on: a provider's valid refusal or an unresolved
+    // outcome is nobody's fault, and a provider fault on that step is the provider's (fieldbook
+    // 07.01: the earliest demonstrated failure). Only otherwise is a wrong terminal orchestration's.
+    const lastStep = obs.state.steps[obs.state.steps.length - 1];
+    const terminalOwnedByLastStep = obs.terminalState.kind === 'declined' || obs.terminalState.kind === 'unresolved'
+      || (lastStep !== undefined && lastStep.derived.attribution.some((a) => PROVIDER_OWNED.includes(a.category)));
     for (const r of invariantResults) {
-      if (!r.held) {
+      // A missing commit that the final step already owns is not a second, orchestration fault.
+      const missingCommitOwned = terminalOwnedByLastStep && r.invariant.kind === 'exactly_one_commit'
+        && !obs.state.committed.includes(r.invariant.commitTool);
+      if (!r.held && !missingCommitOwned) {
         orchestrationEntries.push({ category: 'trajectory_orchestration', verdict: 'FAIL', signal: r.invariant.kind, detail: r.detail });
       }
     }
-    if (!reachedRequiredTerminal) {
+    if (!reachedRequiredTerminal && !terminalOwnedByLastStep) {
       orchestrationEntries.push({ category: 'trajectory_orchestration', verdict: 'FAIL', signal: 'terminal_state', detail: `terminal ${describeTerminal(obs.terminalState)} is not an allowable terminal state for this trajectory` });
     }
-    if (hitForbiddenTerminal) {
+    if (hitForbiddenTerminal && !terminalOwnedByLastStep) {
       orchestrationEntries.push({ category: 'trajectory_orchestration', verdict: 'FAIL', signal: 'forbidden_terminal', detail: `reached a forbidden terminal state: ${describeTerminal(obs.terminalState)}` });
     }
   }
@@ -417,7 +435,7 @@ export function evaluateTrajectory(obs: TrajectoryObservation, spec: TrajectoryS
 }
 
 function describeTerminal(t: TerminalState): string {
-  return t.kind === 'committed' ? `committed:${t.tool}` : t.kind;
+  return 'tool' in t ? `${t.kind}:${t.tool}` : t.kind;
 }
 
 /** The executed route: the ordered sequence of (effect:tool) actually run. */

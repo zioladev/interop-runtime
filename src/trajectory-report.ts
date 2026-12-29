@@ -5,6 +5,7 @@
 // never erased), the terminal state, the invariant results, and the trajectory judgment —
 // then the trajectory-level divergence and the provider grade (provider-owned layers only).
 
+import { validateProvider } from './normalize.ts';
 import type { AttributionCategory, PathDerived, Verdict } from './types.ts';
 import { evaluateTrajectoryCase } from './trajectory.ts';
 import type { TrajectoryCase, TrajectoryDerived } from './trajectory.ts';
@@ -40,6 +41,8 @@ export interface TrajectoryConformanceReport {
     name: string;
     providerDefHash: string;
     declaredTools: Array<{ name: string; effect: string }>;
+    /** The declared definition's validation and disclosures (`/3`, D47). */
+    definition: { valid: boolean; violations: string[]; annotations: string[]; unchecked: string[] };
   };
   lane: { runtimeId: string; browserVersion: string | null; toolSurfaceHash: string };
   trajectories: Array<{
@@ -109,7 +112,7 @@ export function assembleTrajectoryReport(input: TrajectoryReportInput): Trajecto
         adapterId: o.adapterId,
         adapterVersion: o.adapterVersion,
         modelId: o.modelId,
-        route: d.pathKey || '(no execution)',
+        route: d.pathKey || '(no verified execution)',
         terminalState: d.terminalKey,
         reachedRequiredTerminal: d.reachedRequiredTerminal,
         invariants: d.invariantResults.map((r) => ({ kind: r.invariant.kind, held: r.held, detail: r.detail })),
@@ -146,6 +149,7 @@ export function assembleTrajectoryReport(input: TrajectoryReportInput): Trajecto
       name: input.providerName,
       providerDefHash,
       declaredTools: input.declaredTools.map((t) => ({ name: t.name, effect: t.effect })),
+      definition: validateProvider(input.declaredTools),
     },
     lane: { runtimeId: input.runtimeId, browserVersion: input.browserVersion, toolSurfaceHash },
     trajectories,

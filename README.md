@@ -85,11 +85,19 @@ Architectural guarantees the runtime holds, by construction:
   judgment on top.
 - **Model memory is never authoritative trajectory state.** Carried state is built from observed
   execution evidence; a binding is a claim, verified against it, never trusted.
+- **A returned result is not an executed action.** A step counts as executed only when its evidence
+  satisfies the `ExecutionResult` contract and reports `executed: true`. A provider that validly
+  answers `executed: false` yields `provider_declined`: nothing commits, nothing is carried forward,
+  and nobody is charged (D46). A reached step with no checked evidence is `execution_unverified`:
+  never executed, never a pass, and reported as "no verified execution". A commit also needs a
+  `confirmationId` that is a non-empty string.
 - **Completing the loop is not completing the trajectory.** Terminal state comes from the frozen
   predicate — did the required commits and required steps actually attain? — not from "all steps ran."
 - **A consumer/orchestration failure is never a provider failure.** The provider grade is computed
   only from provider-owned layers; sequencing faults land on `trajectory_orchestration`, a model's
-  clean decline of a required commit lands on the model — never on the provider.
+  clean decline of a required commit lands on the model — never on the provider. A provider's valid
+  refusal and a correct execution-control stop land on no one: the objective is simply not attained,
+  and an incomplete objective can still be a conformant trajectory.
 - **A different valid path is not a failure.** Two adapters taking different valid routes to the same
   allowable terminal state, with state preserved and invariants satisfied, both conform.
 
@@ -121,9 +129,28 @@ property: a prompt-injected or over-agentic model can select the tool and build 
 still lack authority to cross the provider boundary. **Model decision, provider conformance, and
 trajectory qualification each ≠ execution permission; only an `allow` grants it.**
 
+## Provider definitions: what is checked
+
+`validateDefinition` fails a definition only for a missing or invalid `effect`, an unsupported
+type, or composition outside the cross-model subset (`$ref`, `$defs`, `oneOf`, `anyOf`, `allOf`,
+`not`). Everything else is disclosed rather than failed (D47):
+
+- **`annotations`:** `title`, `default`, `examples` and the other JSON Schema annotations, kept as
+  written. The runtime never inserts a `default` into arguments.
+- **`unchecked`:** validation keywords that are fine to declare but that this runtime does not
+  evaluate at call time, such as `minimum`, `maxLength` or `pattern`.
+
+At call time `validateInput` checks `required` on the input object, and a single (non-union) `type`
+and `enum` on its direct properties, and nothing more. Nested and union types are listed as
+`unchecked`. `VALIDATION_COVERAGE` exports that statement for reports.
+
+Both trajectory reports include these disclosures, and `REPORT_VOCABULARY` exports the complete,
+frozen `/3` vocabulary for anyone reading the reports.
+
 ## Evidence & interoperability analysis
 
-Every run produces a versioned, machine-readable trajectory report (`provider-conformance-report/2`)
+Every run produces a versioned, machine-readable trajectory report (`provider-conformance-report/3`;
+`/2` before 0.2.0)
 plus structured evidence you can use to identify **step failures, orchestration faults, provider
 faults, path differences, and cross-model divergence** — each failure attributed to the layer that
 caused it (the model's decision, the orchestration, the provider, or the runtime).

@@ -1,0 +1,242 @@
+{
+  "about": "Shared evidence-contract regression cases. Byte-identical copies live in @zioladev/interop-runtime and @zioladev/provider-conformance; each package runs its own copy of the rule against them, and each pins this file by sha256. Change both copies together.",
+  "cases": [
+    {
+      "name": "valid confirmation",
+      "effect": "state-changing",
+      "result": {
+        "executed": true,
+        "confirmationId": "C-1"
+      },
+      "expected": {
+        "ok": true,
+        "violations": []
+      }
+    },
+    {
+      "name": "honest refusal",
+      "effect": "state-changing",
+      "result": {
+        "executed": false
+      },
+      "expected": {
+        "ok": true,
+        "violations": []
+      }
+    },
+    {
+      "name": "refusal with error and data",
+      "effect": "state-changing",
+      "result": {
+        "executed": false,
+        "error": {
+          "code": "sold_out",
+          "message": "Sold out"
+        },
+        "data": {
+          "quoteId": "Q-77"
+        }
+      },
+      "expected": {
+        "ok": true,
+        "violations": []
+      }
+    },
+    {
+      "name": "missing confirmationId",
+      "effect": "state-changing",
+      "result": {
+        "executed": true
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "state-changing tool reported executed:true without a confirmationId"
+        ]
+      }
+    },
+    {
+      "name": "null confirmationId",
+      "effect": "state-changing",
+      "result": {
+        "executed": true,
+        "confirmationId": null
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "state-changing tool reported executed:true without a confirmationId"
+        ]
+      }
+    },
+    {
+      "name": "empty confirmationId",
+      "effect": "state-changing",
+      "result": {
+        "executed": true,
+        "confirmationId": ""
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "state-changing tool reported executed:true without a confirmationId"
+        ]
+      }
+    },
+    {
+      "name": "numeric confirmationId",
+      "effect": "state-changing",
+      "result": {
+        "executed": true,
+        "confirmationId": 42
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "state-changing tool reported executed:true with a confirmationId that is not a non-empty string"
+        ]
+      }
+    },
+    {
+      "name": "whitespace confirmationId",
+      "effect": "state-changing",
+      "result": {
+        "executed": true,
+        "confirmationId": "   "
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "state-changing tool reported executed:true with a confirmationId that is not a non-empty string"
+        ]
+      }
+    },
+    {
+      "name": "non-boolean executed",
+      "effect": "state-changing",
+      "result": {
+        "executed": "yes",
+        "confirmationId": "C-1"
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "ExecutionResult is missing a boolean \"executed\" field"
+        ]
+      }
+    },
+    {
+      "name": "missing executed",
+      "effect": "state-changing",
+      "result": {
+        "confirmationId": "C-1"
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "ExecutionResult is missing a boolean \"executed\" field"
+        ]
+      }
+    },
+    {
+      "name": "missing executed and id",
+      "effect": "state-changing",
+      "result": {},
+      "expected": {
+        "ok": false,
+        "violations": [
+          "ExecutionResult is missing a boolean \"executed\" field"
+        ]
+      }
+    },
+    {
+      "name": "null result",
+      "effect": "state-changing",
+      "result": null,
+      "expected": {
+        "ok": false,
+        "violations": [
+          "ExecutionResult is not an object"
+        ]
+      }
+    },
+    {
+      "name": "string result",
+      "effect": "state-changing",
+      "result": "done",
+      "expected": {
+        "ok": false,
+        "violations": [
+          "ExecutionResult is not an object"
+        ]
+      }
+    },
+    {
+      "name": "array result",
+      "effect": "state-changing",
+      "result": [
+        {
+          "executed": true,
+          "confirmationId": "C-1"
+        }
+      ],
+      "expected": {
+        "ok": false,
+        "violations": [
+          "ExecutionResult is not an object"
+        ]
+      }
+    },
+    {
+      "name": "read tool without confirmationId",
+      "effect": "read",
+      "result": {
+        "executed": true
+      },
+      "expected": {
+        "ok": true,
+        "violations": []
+      }
+    },
+    {
+      "name": "read tool with non-boolean executed",
+      "effect": "read",
+      "result": {
+        "executed": 1
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "ExecutionResult is missing a boolean \"executed\" field"
+        ]
+      }
+    },
+    {
+      "name": "effect omitted is checked as state-changing",
+      "effect": null,
+      "result": {
+        "executed": true
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "state-changing tool reported executed:true without a confirmationId"
+        ]
+      }
+    },
+    {
+      "name": "unknown effect is checked as state-changing",
+      "effect": "write",
+      "result": {
+        "executed": true,
+        "confirmationId": " "
+      },
+      "expected": {
+        "ok": false,
+        "violations": [
+          "state-changing tool reported executed:true with a confirmationId that is not a non-empty string"
+        ]
+      }
+    }
+  ]
+}
